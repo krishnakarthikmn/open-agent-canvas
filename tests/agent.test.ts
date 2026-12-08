@@ -167,3 +167,15 @@ describe("agent loop", () => {
     expect(userTurn).toContain(`<focus widget_id=\\"${first.id}\\">`);
   });
 });
+
+describe("tool concurrency", () => {
+  it("serializes parallel tool calls on one canvas so no write is lost", async () => {
+    const { runBuiltinTool } = await import("@/lib/agent/tools");
+    const canvas = createCanvas("Parallel");
+    const ctx = { canvasId: canvas.id, mode: "build" as const, emit: () => {} };
+    const specs = ["A", "B", "C", "D"].map((t) => ({ widget: { ...pipelineWidget, title: t, query: "SELECT segment, COUNT(*) AS won FROM accounts GROUP BY 1" } }));
+    const out = await Promise.all(specs.map((s) => runBuiltinTool("add_widget", s, ctx)));
+    expect(out.every((o) => !o.isError)).toBe(true);
+    expect(getCanvas(canvas.id)!.widgets.map((w) => w.title).sort()).toEqual(["A", "B", "C", "D"]);
+  });
+});

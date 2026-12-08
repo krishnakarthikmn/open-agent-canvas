@@ -293,7 +293,25 @@ export const BUILTIN_TOOL_DEFS: Anthropic.Tool[] = Object.entries(TOOLS).map(([n
   eager_input_streaming: true,
 }));
 
-export async function runBuiltinTool(name: string, rawInput: unknown, ctx: ToolContext): Promise<ToolOutcome> {
+// Tools read, change and save the canvas. Run them one at a time per canvas so
+// engines that execute tool calls in parallel (e.g. LangGraph) cannot lose writes.
+const g = globalThis as unknown as { __oacLocks?: Map<string, Promise<unknown>> };
+const locks = (g.__oacLocks ??= new Map());
+
+function withCanvasLock<T>(canvasId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = locks.get(canvasId) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  const settled = next.catch(() => {});
+  locks.set(canvasId, settled);
+  void settled.then(() => locks.get(canvasId) === settled && locks.delete(canvasId));
+  return next;
+}
+
+export function runBuiltinTool(name: string, rawInput: unknown, ctx: ToolContext): Promise<ToolOutcome> {
+  return withCanvasLock(ctx.canvasId, () => runTool(name, rawInput, ctx));
+}
+
+async function runTool(name: string, rawInput: unknown, ctx: ToolContext): Promise<ToolOutcome> {
   const tool = TOOLS[name as ToolName] as ToolDef<z.ZodType> | undefined;
   if (!tool) return { content: `Unknown tool ${name}`, isError: true, summary: `Unknown tool ${name}` };
   const parsed = tool.input.safeParse(rawInput ?? {});
